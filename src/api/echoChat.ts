@@ -65,10 +65,35 @@ function getConfig() {
   return { base, key, model }
 }
 
-export function isEchoConfigured(): boolean {
-  const { base, key } = getConfig()
-  return Boolean(base && key)
+/** 同源 /api 代理：Key 只在 Vercel Serverless 里，前端不设 VITE_API_KEY */
+function isServerProxyBase(base: string): boolean {
+  if (!base.startsWith('/')) {
+    if (typeof window === 'undefined') return false
+    try {
+      const u = new URL(base, window.location.origin)
+      return (
+        u.origin === window.location.origin && u.pathname.startsWith('/api')
+      )
+    } catch {
+      return false
+    }
+  }
+  return base.startsWith('/api')
 }
+
+function canUseEchoChatApi(): boolean {
+  const { base, key } = getConfig()
+  if (!base) return false
+  if (key) return true
+  return isServerProxyBase(base)
+}
+
+export function isEchoConfigured(): boolean {
+  return canUseEchoChatApi()
+}
+
+const ENV_HINT =
+  '未检测到可用的聊天接口。请在部署环境（如 Vercel：Project → Settings → Environment Variables）中配置 VITE_API_BASE_URL；若 Key 仅放在服务端代理中，可只填同源路径（例如 /api），无需在前端填写 VITE_API_KEY。本地开发可在 .env 中设置相同变量后重启 dev。'
 
 type OpenAIErrorBody = {
   error?: { message?: string; type?: string; code?: string }
@@ -89,13 +114,13 @@ async function parseApiErrorBody(res: Response): Promise<string> {
 function hintForStatus(status: number): string {
   switch (status) {
     case 401:
-      return 'API Key 无效或已过期。请在 .env 中核对 VITE_API_KEY，并在服务商控制台确认密钥仍可用。'
+      return 'API Key 无效或已过期。请在部署环境（如 Vercel）核对 VITE_API_KEY，或在服务商控制台确认密钥仍可用；若 Key 只在服务端代理中，请检查该函数的环境变量。'
     case 402:
       return '服务端返回 402（通常表示账户余额不足或需先充值/开通计费）。请登录 DeepSeek（或其它服务商）控制台检查余额与账单，再重试。'
     case 403:
       return '请求被拒绝（403）：密钥无权限、或账号/API 受限。请检查控制台权限与 IP 限制。'
     case 404:
-      return '接口地址不存在（404）：请确认 VITE_API_BASE_URL 指向正确的 OpenAI 兼容地址（例如 …/v1）。'
+      return '接口地址不存在（404）：请确认 VITE_API_BASE_URL 指向正确的 OpenAI 兼容地址（例如 …/v1）或正确的服务端代理路径。'
     case 429:
       return '请求过于频繁（429），请稍后再试。'
     case 500:
@@ -112,8 +137,8 @@ export async function completeEchoChat(
   messages: ChatMessage[],
 ): Promise<{ ok: true; content: string } | { ok: false; error: string }> {
   const { base, key, model } = getConfig()
-  if (!base || !key) {
-    return { ok: false, error: '未配置 VITE_API_BASE_URL 或 VITE_API_KEY' }
+  if (!canUseEchoChatApi()) {
+    return { ok: false, error: ENV_HINT }
   }
 
   const url = `${base}/chat/completions`
@@ -123,18 +148,18 @@ export async function completeEchoChat(
     messages,
   }
 
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+  if (key) headers.Authorization = `Bearer ${key}`
+
   let res: Response
   try {
     res = await fetch(url, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${key}`,
-      },
+      headers,
       body: JSON.stringify(body),
     })
   } catch {
-    return { ok: false, error: '无法连接服务器，请检查网络。' }
+    return { ok: false, error: '无法连接服务器，请检查网络或接口地址。' }
   }
 
   if (!res.ok) {
@@ -171,8 +196,8 @@ export async function* streamEchoChat(
   history: ChatMessage[],
 ): AsyncGenerator<string, boolean, undefined> {
   const { base, key, model } = getConfig()
-  if (!base || !key) {
-    yield '请先在项目根目录 .env 中配置 VITE_API_BASE_URL 与 VITE_API_KEY，并重启 dev 服务器后重试。'
+  if (!canUseEchoChatApi()) {
+    yield ENV_HINT
     return false
   }
 
@@ -183,18 +208,18 @@ export async function* streamEchoChat(
     messages: [{ role: 'system' as const, content: SYSTEM_PROMPT }, ...history],
   }
 
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+  if (key) headers.Authorization = `Bearer ${key}`
+
   let res: Response
   try {
     res = await fetch(url, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${key}`,
-      },
+      headers,
       body: JSON.stringify(body),
     })
   } catch {
-    yield '无法连接服务器：网络异常、代理或防火墙拦截。请检查网络，或确认本机可访问 VITE_API_BASE_URL。'
+    yield '无法连接服务器：网络异常、或接口不可达。请检查网络、Vercel 部署与服务端代理是否正常。'
     return false
   }
 

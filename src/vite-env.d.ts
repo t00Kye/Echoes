@@ -1,7 +1,9 @@
 /// <reference types="vite/client" />
 
 interface ImportMetaEnv {
+  /** OpenAI 兼容 API 根路径，如 https://api.deepseek.com/v1 或同源代理 /api */
   readonly VITE_API_BASE_URL?: string
+  /** 可选：使用 Vercel 等服务端代理转发时，可不设，由服务端注入密钥 */
   readonly VITE_API_KEY?: string
   /** 可选，默认 deepseek-chat；支持视觉的模型才可识别聊天里发送的图片 */
   readonly VITE_CHAT_MODEL?: string
